@@ -14,15 +14,12 @@ export const TWELVE_DATA_WS_URL = 'wss://ws.twelvedata.com/v1/quotes/price';
 /** Number of candles requested for a chart load. */
 export const CANDLE_OUTPUT_SIZE = 700;
 
-/** Cache lifetimes (candles are cached in localStorage). */
-export const CANDLE_CACHE_TTL_MS = 10 * 60 * 1000;
-export const LIVE_CANDLE_TTL_MS = 45 * 1000;
-
-/** Live polling intervals. Tuned for the Twelve Data free plan (8 credits/min). */
-export const LIVE_QUOTE_POLL_MS = 25 * 1000;
-export const LIVE_WATCHLIST_POLL_MS = 25 * 1000;
-export const WATCHLIST_REFRESH_BATCH = 2;
-export const LIVE_CANDLES_REFRESH_MS = 3 * 60 * 1000;
+/**
+ * Cached historical candles in localStorage are reused without expiry, so
+ * switching symbols or timeframes does not spend REST credits. There are no
+ * repeating REST poll loops: live prices and candles come only from the
+ * WebSocket stream below.
+ */
 export const QUOTE_MEM_MAX_AGE_MS = 20 * 1000;
 
 /** Live WebSocket feed timing. */

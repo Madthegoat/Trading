@@ -94,6 +94,7 @@ export function startLivePriceStream({ apiKey, symbol, onTick, onStatus, onError
     reconnectTimer: null,
     lastTickAt: 0,
     subscribedAt: 0,
+    lastTickKey: '',
     close: null,
   };
   let status = '';
@@ -186,13 +187,23 @@ export function startLivePriceStream({ apiKey, symbol, onTick, onStatus, onError
         const timestamp = tickTimeSeconds(message.timestamp);
         stream.lastTickAt = Date.now();
         setStatus('live');
+        // The feed repeats unchanged quotes; skip exact duplicates.
+        const tickKey = `${timestamp}:${price}`;
+        if (tickKey === stream.lastTickKey) return;
+        stream.lastTickKey = tickKey;
         onTick?.({ symbol: apiSymbol, price, timestamp });
         return;
       }
 
-      if (message.event === 'subscribe') {
-        if (message.status === 'error') {
-          onError?.(message.message || 'Could not subscribe to the live price feed.');
+      if (message.event === 'subscribe-status' || message.event === 'subscribe') {
+        if (message.status === 'error' || (Array.isArray(message.fails) && message.fails.length)) {
+          const fail = Array.isArray(message.fails) && message.fails.length ? message.fails[0] : null;
+          onError?.(
+            message.message ||
+              fail?.message ||
+              fail?.msg ||
+              'Could not subscribe to the live price feed.',
+          );
         } else if (!stream.subscribedAt) {
           stream.subscribedAt = Date.now();
         }
