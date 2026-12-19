@@ -154,7 +154,7 @@ export function fmtCandleTime(seconds, timeframe) {
   if (timeframe === '1D') {
     const date = new Date(ms);
     const day = String(date.getUTCDate()).padStart(2, '0');
-    const month = monthShort.format(new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1)));
+    const month = new Intl.DateTimeFormat('en-US', { month: 'short', timeZone: 'UTC' }).format(date);
     return `${day} ${month} ${date.getUTCFullYear()}`;
   }
   return fmtDateTime(ms);

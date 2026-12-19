@@ -20,6 +20,8 @@ import {
   Search,
   Settings,
   SkipForward,
+  Trash2,
+  Upload,
 } from 'lucide-react';
 import { computePnl, evaluatePositionOnCandle, getOpenPnl } from './utils/calc.js';
 import { fmtCandleTime, fmtPct, fmtPrice, fmtSignedUsd, fmtTime } from './utils/format.js';
@@ -60,6 +62,8 @@ import SymbolPicker from './trading/SymbolPicker.jsx';
 import SettingsModal from './trading/SettingsModal.jsx';
 import AuthScreen from './trading/AuthScreen.jsx';
 import BacktestTradeLog from './trading/BacktestTradeLog.jsx';
+import CsvImportModal from './trading/CsvImportModal.jsx';
+import { deleteCsvDataset, loadCsvCandles } from './trading/csvEngine.js';
 import { getSessionUser, onAuthStateChange, signOut as supabaseSignOut } from './services/authService.js';
 import {
   clearBacktestTrades,
@@ -181,6 +185,9 @@ function Workspace({ user }) {
 
   const [symbolPickerOpen, setSymbolPickerOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [csvOpen, setCsvOpen] = useState(false);
+  const [csvMeta, setCsvMeta] = useState(null);
+  const [dataSource, setDataSource] = useState('api');
   const [toast, setToast] = useState(null);
 
   /* ------------------------------- refs ------------------------------- */
@@ -540,8 +547,33 @@ function Workspace({ user }) {
 
     const run = async () => {
       try {
-        const data = await getCandles(symbol, timeframe);
+        let data = null;
+        let source = 'api';
+        let csvInfo = null;
+
+        // Backtest mode prefers the local CSV base data, resampled offline to
+        // the active timeframe. Live mode always uses the Twelve Data path.
+        if (modeRef.current === 'backtest') {
+          try {
+            const loaded = await loadCsvCandles(symbol, getTimeframeMeta(timeframe));
+            if (loaded && loaded.candles.length) {
+              data = loaded.candles;
+              source = 'csv';
+              csvInfo = loaded.meta;
+            }
+          } catch {
+            // Fall through to the API when local CSV storage cannot be read.
+          }
+        }
+
         if (cancelled) return;
+        if (!data) {
+          data = await getCandles(symbol, timeframe);
+          if (cancelled) return;
+        }
+
+        setCsvMeta(csvInfo);
+        setDataSource(source);
         // Keep the shared replay cut when switching timeframes. Only set a
         // default cut when there is no timestamp yet or it is before the data.
         const currentTs = replayTimestampRef.current;
@@ -569,7 +601,7 @@ function Workspace({ user }) {
     return () => {
       cancelled = true;
     };
-  }, [symbol, timeframe, reloadNonce, apiKeyVersion]);
+  }, [symbol, timeframe, reloadNonce, apiKeyVersion, mode]);
 
   /* --------------------- watchlist quote loading ---------------------- */
 
@@ -977,7 +1009,40 @@ function Workspace({ user }) {
     clearCandleCache(symbol, timeframe);
     setRefreshNonce((n) => n + 1);
     setReloadNonce((n) => n + 1);
-    showToast('Refreshing candles and quotes…', 'info');
+    showToast(csvMeta ? 'Reloading local CSV candles…' : 'Refreshing candles and quotes…', 'info');
+  };
+
+  const handleOpenCsv = () => {
+    if (paperTrade) {
+      showToast('Close the active trade before importing CSV data.', 'info');
+      return;
+    }
+    setCsvOpen(true);
+  };
+
+  const handleCsvImported = (meta) => {
+    setCsvOpen(false);
+    setCsvMeta(meta);
+    setReloadNonce((n) => n + 1);
+    showToast(`CSV imported for ${symbol}: ${meta.count.toLocaleString('en-US')} base bars. Using local data.`, 'success');
+  };
+
+  const handleClearCsv = async () => {
+    if (paperTrade) {
+      showToast('Close the active trade before clearing CSV data.', 'info');
+      return;
+    }
+    try {
+      await deleteCsvDataset(symbol);
+      setCsvMeta(null);
+      setCsvOpen(false);
+      setDataSource('api');
+      setReloadNonce((n) => n + 1);
+      showToast(`CSV data cleared for ${symbol}. Switching back to Twelve Data.`, 'info');
+    } catch (err) {
+      showToast(err?.message || 'Could not clear the CSV data.', 'warn');
+      throw err;
+    }
   };
 
   const handleSettingsSaved = (message) => {
@@ -1591,15 +1656,50 @@ function Workspace({ user }) {
         <div className="subbar-spacer" />
 
         {mode === 'backtest' ? (
-          <button
-            type="button"
-            className={`refresh-btn log-toggle-btn${logOpen ? ' is-active' : ''}`}
-            aria-pressed={logOpen}
-            title="Open backtesting trade log"
-            onClick={() => setLogOpen((value) => !value)}
-          >
-            <History size={13} /> Trade Log
-          </button>
+          <>
+            <div className="csv-data-group" role="group" aria-label="Backtest data source">
+              <span
+                className={`csv-source-badge${dataSource === 'csv' ? ' is-csv' : ''}`}
+                title={
+                  dataSource === 'csv'
+                    ? 'Backtest candles come from the local CSV database (offline resampling).'
+                    : 'Backtest candles come from the Twelve Data REST API.'
+                }
+              >
+                {dataSource === 'csv' ? 'DATA: CSV (LOCAL)' : 'DATA: TWELVE DATA (API)'}
+              </span>
+              <button
+                type="button"
+                className="refresh-btn csv-import-btn"
+                onClick={handleOpenCsv}
+                title={`Import 1-minute OHLC CSV for ${symbol}`}
+              >
+                <Upload size={13} /> {csvMeta ? 'Replace CSV' : 'Import CSV'}
+              </button>
+              {csvMeta ? (
+                <button
+                  type="button"
+                  className="refresh-btn csv-clear-btn"
+                  onClick={() => {
+                    handleClearCsv().catch(() => {});
+                  }}
+                  aria-label={`Clear CSV data for ${symbol}`}
+                  title={`Clear CSV data for ${symbol} and use Twelve Data`}
+                >
+                  <Trash2 size={13} />
+                </button>
+              ) : null}
+            </div>
+            <button
+              type="button"
+              className={`refresh-btn log-toggle-btn${logOpen ? ' is-active' : ''}`}
+              aria-pressed={logOpen}
+              title="Open backtesting trade log"
+              onClick={() => setLogOpen((value) => !value)}
+            >
+              <History size={13} /> Trade Log
+            </button>
+          </>
         ) : null}
 
         <button
@@ -1780,6 +1880,15 @@ function Workspace({ user }) {
         onSaved={handleSettingsSaved}
         user={user}
         onSignOut={handleSignOut}
+      />
+
+      <CsvImportModal
+        open={csvOpen && mode === 'backtest'}
+        onClose={() => setCsvOpen(false)}
+        symbol={symbol}
+        meta={csvMeta}
+        onImported={handleCsvImported}
+        onCleared={handleClearCsv}
       />
 
       {toast ? (
