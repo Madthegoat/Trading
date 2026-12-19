@@ -427,24 +427,48 @@ export function buildTradeSetup({ direction, entry, slPips, tpPips, riskPct, bal
   };
 }
 
-/** Turn a drawn Long/Short position tool into setup values. */
-export function positionSetupFromDrawing(drawing, meta) {
+/** Price levels for a drawn Long/Short position tool, using its saved R:R. */
+export function positionLevels(drawing, meta) {
   if (!drawing || !drawing.points || drawing.points.length < 2) return null;
   const entry = Number(drawing.points[0].price);
   const stop = Number(drawing.points[1].price);
+  const isLong = drawing.type === 'long';
+  if (!isLong && drawing.type !== 'short') return null;
+  if (!(entry > 0) || !(stop > 0)) return null;
+  // A long stop must sit below entry; a short stop must sit above entry.
+  if (isLong ? !(stop < entry) : !(stop > entry)) return null;
   const risk = Math.abs(entry - stop);
   if (!(risk > meta.tickSize * 2)) return null;
+  const rrRaw = Number(drawing.rr);
+  const rr = Number.isFinite(rrRaw) && rrRaw > 0 ? Math.min(100, Math.max(0.1, rrRaw)) : 2;
+  const dir = isLong ? 1 : -1;
   const slPips = risk / meta.pipSize;
-  const tpPips = slPips * 2;
-  const dir = drawing.type === 'long' ? 1 : -1;
+  const tpPips = slPips * rr;
   return {
     direction: drawing.type,
+    isLong,
     entryPrice: roundPrice(entry, meta),
-    stopLoss: roundPrice(entry - dir * risk, meta),
-    takeProfit: roundPrice(entry + dir * risk * 2, meta),
+    stopLoss: roundPrice(stop, meta),
+    takeProfit: roundPrice(entry + dir * risk * rr, meta),
     slPips,
     tpPips,
-    rr: 2,
+    rr,
+    risk,
+  };
+}
+
+/** Turn a drawn Long/Short position tool into setup values. */
+export function positionSetupFromDrawing(drawing, meta) {
+  const levels = positionLevels(drawing, meta);
+  if (!levels) return null;
+  return {
+    direction: levels.direction,
+    entryPrice: levels.entryPrice,
+    stopLoss: levels.stopLoss,
+    takeProfit: levels.takeProfit,
+    slPips: levels.slPips,
+    tpPips: levels.tpPips,
+    rr: levels.rr,
   };
 }
 

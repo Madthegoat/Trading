@@ -71,6 +71,15 @@ create table if not exists public.backtest_trades (
   created_at timestamptz not null default now()
 );
 
+-- Shared chart drawings: one row per user + symbol, used by every timeframe.
+create table if not exists public.chart_drawings (
+  user_id uuid not null references auth.users (id) on delete cascade,
+  symbol text not null,
+  drawings jsonb not null default '[]'::jsonb,
+  updated_at timestamptz not null default now(),
+  primary key (user_id, symbol)
+);
+
 -- If you already created earlier versions of these tables, add the extra columns:
 alter table public.backtest_sessions add column if not exists cursor_time timestamptz;
 alter table public.backtest_sessions add column if not exists status text not null default 'active';
@@ -127,6 +136,11 @@ create trigger backtest_sessions_set_updated_at
   before update on public.backtest_sessions
   for each row execute function public.set_updated_at();
 
+drop trigger if exists chart_drawings_set_updated_at on public.chart_drawings;
+create trigger chart_drawings_set_updated_at
+  before update on public.chart_drawings
+  for each row execute function public.set_updated_at();
+
 -- ---------------------------------------------------------------------
 -- 3. New-user bootstrap
 -- Creates private settings + one starter session for every signup.
@@ -172,13 +186,16 @@ grant usage on schema public to authenticated;
 revoke all on public.user_settings from anon;
 revoke all on public.backtest_sessions from anon;
 revoke all on public.backtest_trades from anon;
+revoke all on public.chart_drawings from anon;
 grant select, insert, update, delete on public.user_settings to authenticated;
 grant select, insert, update, delete on public.backtest_sessions to authenticated;
 grant select, insert, update, delete on public.backtest_trades to authenticated;
+grant select, insert, update, delete on public.chart_drawings to authenticated;
 
 alter table public.user_settings enable row level security;
 alter table public.backtest_sessions enable row level security;
 alter table public.backtest_trades enable row level security;
+alter table public.chart_drawings enable row level security;
 
 -- user_settings
 drop policy if exists "user_settings_select_own" on public.user_settings;
@@ -249,6 +266,32 @@ create policy "backtest_trades_update_own"
 drop policy if exists "backtest_trades_delete_own" on public.backtest_trades;
 create policy "backtest_trades_delete_own"
   on public.backtest_trades for delete
+  to authenticated
+  using ((select auth.uid()) = user_id);
+
+-- chart_drawings
+drop policy if exists "chart_drawings_select_own" on public.chart_drawings;
+create policy "chart_drawings_select_own"
+  on public.chart_drawings for select
+  to authenticated
+  using ((select auth.uid()) = user_id);
+
+drop policy if exists "chart_drawings_insert_own" on public.chart_drawings;
+create policy "chart_drawings_insert_own"
+  on public.chart_drawings for insert
+  to authenticated
+  with check ((select auth.uid()) = user_id);
+
+drop policy if exists "chart_drawings_update_own" on public.chart_drawings;
+create policy "chart_drawings_update_own"
+  on public.chart_drawings for update
+  to authenticated
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id);
+
+drop policy if exists "chart_drawings_delete_own" on public.chart_drawings;
+create policy "chart_drawings_delete_own"
+  on public.chart_drawings for delete
   to authenticated
   using ((select auth.uid()) = user_id);
 

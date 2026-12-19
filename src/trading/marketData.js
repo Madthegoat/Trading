@@ -178,15 +178,13 @@ function candleCacheKey(apiSymbol, interval, outputSize) {
   return `${STORAGE_KEYS.candlePrefix}${apiSymbol.replace(/\//g, '-')}_${interval}_${outputSize}`;
 }
 
-function readCandleCache(cacheKey, ttlMs) {
+function readCandleCache(cacheKey) {
   try {
     const raw = localStorage.getItem(cacheKey);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (!parsed || !Array.isArray(parsed.candles) || !parsed.candles.length) return null;
     if (parsed.v !== 2) return null;
-    if (ttlMs <= 0) return null;
-    if (Date.now() - Number(parsed.savedAt || 0) > ttlMs) return null;
     return parsed;
   } catch {
     return null;
@@ -256,15 +254,17 @@ function parseCandles(payload) {
 
 /**
  * Fetch historical candles for a display symbol and timeframe id.
- * Cached in localStorage for ttlMs. Pass force: true to skip the cache.
+ * A cached response in localStorage is returned immediately, even when old, so
+ * switching timeframes or symbols does not spend Twelve Data credits. Use the
+ * Refresh button (which clears the cache) or force: true to fetch new history.
  */
-export async function getCandles(symbol, timeframe, { force = false, ttlMs = CANDLE_CACHE_TTL_MS, outputSize = CANDLE_OUTPUT_SIZE, maxWaitMs = 65000 } = {}) {
+export async function getCandles(symbol, timeframe, { force = false, outputSize = CANDLE_OUTPUT_SIZE, maxWaitMs = 65000 } = {}) {
   const meta = getSymbolMeta(symbol);
   const tf = getTimeframeMeta(timeframe);
   const cacheKey = candleCacheKey(meta.apiSymbol, tf.interval, outputSize);
 
   if (!force) {
-    const cached = readCandleCache(cacheKey, ttlMs);
+    const cached = readCandleCache(cacheKey);
     if (cached) return cached.candles;
   }
 

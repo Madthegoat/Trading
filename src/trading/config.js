@@ -9,6 +9,7 @@ export const TWELVE_DATA_API_KEY = '33fa9511f5c04a718b2ae9afcde74976';
 
 export const API_KEY_PLACEHOLDER = 'YOUR_API_KEY';
 export const TWELVE_DATA_BASE_URL = 'https://api.twelvedata.com';
+export const TWELVE_DATA_WS_URL = 'wss://ws.twelvedata.com/v1/quotes/price';
 
 /** Number of candles requested for a chart load. */
 export const CANDLE_OUTPUT_SIZE = 700;
@@ -23,6 +24,11 @@ export const LIVE_WATCHLIST_POLL_MS = 25 * 1000;
 export const WATCHLIST_REFRESH_BATCH = 2;
 export const LIVE_CANDLES_REFRESH_MS = 3 * 60 * 1000;
 export const QUOTE_MEM_MAX_AGE_MS = 20 * 1000;
+
+/** Live WebSocket feed timing. */
+export const LIVE_WS_HEARTBEAT_MS = 10 * 1000;
+export const LIVE_WS_RECONNECT_MS = 3 * 1000;
+export const LIVE_WS_STALE_MS = 30 * 1000;
 export const WATCHLIST_CHUNK_SIZE = 3;
 
 /** Twelve Data free plan: 8 API credits per minute. One quote = 1 credit per symbol. */
@@ -49,9 +55,12 @@ export const SPEED_OPTIONS = [
   { id: '0.5x', label: '0.5×', ms: 1400 },
   { id: '1x', label: '1×', ms: 800 },
   { id: '2x', label: '2×', ms: 420 },
-  { id: '4x', label: '4×', ms: 200 },
+  { id: '5x', label: '5×', ms: 140 },
 ];
 export const DEFAULT_SPEED = '1x';
+
+/** Risk-to-reward presets for the position tool and backtest panel. */
+export const RR_PRESETS = [1, 1.5, 2, 3];
 
 export const DEFAULT_WATCHLIST = [
   'EUR/USD',
@@ -78,12 +87,25 @@ export const DEFAULT_WORKSPACE = {
   customSymbols: [],
   balance: 10000,
   riskPct: 1,
+  riskMode: 'pct',
+  fixedRiskUsd: 100,
+  rr: 2,
+  magnet: false,
+  syncDrawings: true,
   direction: 'long',
   slPips: 20,
   tpPips: 40,
   speed: DEFAULT_SPEED,
   rightPanelCollapsed: false,
   indicators: DEFAULT_INDICATORS,
+};
+
+/** Zone tint options. */
+export const ZONE_COLORS = {
+  white: { label: 'White', hex: '#FFFFFF', rgb: '255,255,255' },
+  gray: { label: 'Gray', hex: '#9A9A9A', rgb: '154,154,154' },
+  red: { label: 'Red', hex: '#E5484D', rgb: '229,72,77' },
+  green: { label: 'Green', hex: '#23B26D', rgb: '35,178,109' },
 };
 
 export const STORAGE_KEYS = {

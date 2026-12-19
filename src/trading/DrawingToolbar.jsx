@@ -32,7 +32,7 @@ const TOOL_GROUPS = [
   ['rect', 'text'],
 ];
 
-export default function DrawingToolbar({ tool, onToolChange, canUndo, onUndo, onClear, hasDrawings }) {
+export default function DrawingToolbar({ tool, onToolChange, canUndo, onUndo, canRedo, onRedo, onClear, hasDrawings }) {
   return (
     <nav className="draw-toolbar" aria-label="Drawing tools">
       {TOOL_GROUPS.map((group, groupIndex) => (
@@ -64,12 +64,22 @@ export default function DrawingToolbar({ tool, onToolChange, canUndo, onUndo, on
         <button
           type="button"
           className="tool-btn"
-          aria-label="Undo last drawing"
-          data-tip="Undo last drawing"
+          aria-label="Undo last drawing action"
+          data-tip="Undo (Ctrl+Z)"
           disabled={!canUndo}
           onClick={onUndo}
         >
           <Undo2 size={17} strokeWidth={1.8} />
+        </button>
+        <button
+          type="button"
+          className="tool-btn"
+          aria-label="Redo drawing action"
+          data-tip="Redo (Ctrl+Y)"
+          disabled={!canRedo}
+          onClick={onRedo}
+        >
+          <Redo2 size={17} strokeWidth={1.8} />
         </button>
         <button
           type="button"

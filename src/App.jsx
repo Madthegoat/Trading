@@ -6,32 +6,31 @@ import {
   ChevronRight,
   CircleAlert,
   FastForward,
+  History,
   Info,
+  Link2,
+  Loader2,
   PanelRightClose,
   PanelRightOpen,
   Pause,
   Play,
   RefreshCw,
   Rewind,
+  Scissors,
   Search,
   Settings,
+  SkipForward,
 } from 'lucide-react';
 import { computePnl, evaluatePositionOnCandle, getOpenPnl } from './utils/calc.js';
 import { fmtPct, fmtPrice, fmtSignedUsd, fmtTime } from './utils/format.js';
 import {
-  CANDLE_CACHE_TTL_MS,
   DEFAULT_SYMBOL,
   DEFAULT_SPEED,
   DEFAULT_TIMEFRAME,
-  LIVE_CANDLES_REFRESH_MS,
-  LIVE_CANDLE_TTL_MS,
-  LIVE_QUOTE_POLL_MS,
-  LIVE_WATCHLIST_POLL_MS,
   QUOTE_MEM_MAX_AGE_MS,
   SPEED_OPTIONS,
   TIMEFRAMES,
   WATCHLIST_CHUNK_SIZE,
-  WATCHLIST_REFRESH_BATCH,
 } from './trading/config.js';
 import {
   CATALOG_MAP,
@@ -39,10 +38,13 @@ import {
   createId,
   evaluateExitAtPrice,
   getSymbolMeta,
+  getTimeframeMeta,
   normalizeSymbolInput,
   pipsText,
+  positionLevels,
 } from './trading/market.js';
-import { clearCandleCache, fetchQuotes, getCandles, hasApiKey } from './trading/marketData.js';
+import { clearCandleCache, fetchQuotes, getApiKey, getCandles, hasApiKey } from './trading/marketData.js';
+import { applyPriceTickToCandles, startLivePriceStream } from './trading/liveFeed.js';
 import {
   loadDrawings,
   loadTrades,
@@ -56,13 +58,21 @@ import TradingChart from './trading/TradingChart.jsx';
 import RightSidebar from './trading/RightSidebar.jsx';
 import SymbolPicker from './trading/SymbolPicker.jsx';
 import SettingsModal from './trading/SettingsModal.jsx';
+import AuthScreen from './trading/AuthScreen.jsx';
+import BacktestTradeLog from './trading/BacktestTradeLog.jsx';
+import { getSessionUser, onAuthStateChange, signOut as supabaseSignOut } from './services/authService.js';
+import {
+  clearBacktestTrades,
+  deleteBacktestTrade,
+  ensureJournalSession,
+  fetchBacktestTrades,
+  fetchSymbolDrawings,
+  saveBacktestTrade,
+  saveSymbolDrawings,
+} from './trading/cloudLog.js';
 
 function clamp(value, min, max) {
   return Math.min(Math.max(value, min), max);
-}
-
-function ctxKeyFor(symbol, timeframe) {
-  return `${symbol}|${timeframe}`;
 }
 
 function BrandMark() {
@@ -78,7 +88,7 @@ function BrandMark() {
   );
 }
 
-export default function App() {
+function Workspace({ user }) {
   /* ----------------------------- workspace ---------------------------- */
 
   const initialWorkspaceRef = useRef(null);
@@ -92,6 +102,17 @@ export default function App() {
   const [customSymbols, setCustomSymbols] = useState(ws.customSymbols);
   const [indicators, setIndicators] = useState(ws.indicators);
   const [speed, setSpeed] = useState(SPEED_OPTIONS.some((option) => option.id === ws.speed) ? ws.speed : DEFAULT_SPEED);
+  const [rr, setRr] = useState(ws.rr);
+  const [riskMode, setRiskMode] = useState(ws.riskMode);
+  const [fixedRiskUsd, setFixedRiskUsd] = useState(ws.fixedRiskUsd);
+  const [magnet, setMagnet] = useState(Boolean(ws.magnet));
+  const [syncDrawings, setSyncDrawings] = useState(ws.syncDrawings !== false);
+  const [selectedDrawingId, setSelectedDrawingId] = useState(null);
+  const [selectBarMode, setSelectBarMode] = useState(false);
+  const [logOpen, setLogOpen] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [cloudState, setCloudState] = useState('local');
+  const [drawingsCloudState, setDrawingsCloudState] = useState('local');
   const [rightCollapsed, setRightCollapsed] = useState(() => {
     if (ws.isFirstRun && typeof window !== 'undefined' && window.innerWidth <= 1180) return true;
     return ws.rightPanelCollapsed;
@@ -115,10 +136,11 @@ export default function App() {
   const [playing, setPlaying] = useState(false);
   const [tool, setTool] = useState('cursor');
 
-  const ctxKey = ctxKeyFor(symbol, timeframe);
-  const drawingsCtxRef = useRef(ctxKey);
-  const [drawings, setDrawings] = useState(() => loadDrawings(DEFAULT_SYMBOL, DEFAULT_TIMEFRAME));
+  const drawingsSymbolRef = useRef(DEFAULT_SYMBOL);
+  const chartColumnRef = useRef(null);
+  const [drawings, setDrawings] = useState(() => loadDrawings(DEFAULT_SYMBOL));
   const [drawingHistory, setDrawingHistory] = useState([]);
+  const [redoHistory, setRedoHistory] = useState([]);
 
   /* --------------------------- quotes + trades ------------------------ */
 
@@ -127,6 +149,7 @@ export default function App() {
   const [quotesLoading, setQuotesLoading] = useState(false);
   const [quotesUpdatedAt, setQuotesUpdatedAt] = useState(0);
   const [liveError, setLiveError] = useState('');
+  const [liveStatus, setLiveStatus] = useState('connecting');
 
   const [paperTrade, setPaperTrade] = useState(null);
   const [tradeLog, setTradeLog] = useState(() => loadTrades());
@@ -142,9 +165,22 @@ export default function App() {
   const symbolRef = useRef(symbol);
   const watchlistRef = useRef(watchlist);
   const currentPriceRef = useRef(null);
+  const balanceRef = useRef(balance);
+  const tradeLogRef = useRef(tradeLog);
+  const drawingsRef = useRef(drawings);
+  const timeframeRef = useRef(timeframe);
+  const candlesRef = useRef(candles);
+  const liveTickRef = useRef(null);
+  const pendingDrawingSaveRef = useRef(null);
+  const schemaToastShownRef = useRef(false);
   modeRef.current = mode;
   symbolRef.current = symbol;
   watchlistRef.current = watchlist;
+  balanceRef.current = balance;
+  tradeLogRef.current = tradeLog;
+  drawingsRef.current = drawings;
+  timeframeRef.current = timeframe;
+  candlesRef.current = candles;
 
   /* ------------------------------ derived ----------------------------- */
 
@@ -170,19 +206,62 @@ export default function App() {
         : null;
   currentPriceRef.current = currentPrice;
 
-  const setup = useMemo(
-    () =>
-      buildTradeSetup({
-        direction,
-        entry: currentPrice,
-        slPips,
-        tpPips,
-        riskPct,
+  const effectiveRiskPct = riskMode === 'usd' ? (balance > 0 ? (fixedRiskUsd / balance) * 100 : 0) : riskPct;
+  const selectedDrawing = useMemo(
+    () => drawings.find((item) => item.id === selectedDrawingId) || null,
+    [drawings, selectedDrawingId],
+  );
+  const selectedPositionTool = useMemo(() => {
+    if (!selectedDrawing || (selectedDrawing.type !== 'long' && selectedDrawing.type !== 'short')) return null;
+    return positionLevels(selectedDrawing, symbolMeta);
+  }, [selectedDrawing, symbolMeta]);
+
+  const computeSetupFor = (dir) => {
+    const tool = selectedPositionTool && selectedPositionTool.direction === dir ? selectedPositionTool : null;
+    if (tool) {
+      return buildTradeSetup({
+        direction: dir,
+        entry: tool.entryPrice,
+        slPips: tool.slPips,
+        tpPips: tool.tpPips,
+        riskPct: effectiveRiskPct,
         balance,
         meta: symbolMeta,
-      }),
-    [direction, currentPrice, slPips, tpPips, riskPct, balance, symbolMeta],
+      });
+    }
+    return buildTradeSetup({
+      direction: dir,
+      entry: currentPrice,
+      slPips,
+      tpPips: slPips * rr,
+      riskPct: effectiveRiskPct,
+      balance,
+      meta: symbolMeta,
+    });
+  };
+
+  const setup = useMemo(
+    () => computeSetupFor(direction),
+    [direction, selectedPositionTool, currentPrice, slPips, rr, effectiveRiskPct, balance, symbolMeta],
   );
+  const setupLong = useMemo(
+    () => computeSetupFor('long'),
+    [selectedPositionTool, currentPrice, slPips, rr, effectiveRiskPct, balance, symbolMeta],
+  );
+  const setupShort = useMemo(
+    () => computeSetupFor('short'),
+    [selectedPositionTool, currentPrice, slPips, rr, effectiveRiskPct, balance, symbolMeta],
+  );
+
+  useEffect(() => {
+    if (!selectedPositionTool) return;
+    setDirection(selectedPositionTool.direction);
+    setSlPips(Math.round(selectedPositionTool.slPips * 10) / 10);
+    setTpPips(Math.round(selectedPositionTool.tpPips * 10) / 10);
+    setRr(selectedPositionTool.rr);
+    // Only sync when the selected position tool changes values or selection.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedDrawingId, selectedPositionTool?.direction, selectedPositionTool?.rr, selectedPositionTool?.slPips, selectedPositionTool?.entryPrice, selectedPositionTool?.stopLoss]);
 
   const openPnl = useMemo(() => {
     if (!paperTrade || !Number.isFinite(currentPrice)) return null;
@@ -199,6 +278,11 @@ export default function App() {
     const prev = arr[arr.length - 2];
     return { pct: prev.close > 0 ? ((last.close - prev.close) / prev.close) * 100 : 0, abs: last.close - prev.close };
   }, [mode, liveQuote, visibleCandles, candles]);
+
+  const chartDrawings = useMemo(() => {
+    if (syncDrawings) return drawings;
+    return drawings.filter((item) => !item.timeframe || item.timeframe === timeframe);
+  }, [drawings, syncDrawings, timeframe]);
 
   const resetKey = `${symbol}|${timeframe}|${reloadNonce}|${apiKeyVersion}`;
   const replayPercent =
@@ -219,6 +303,72 @@ export default function App() {
     [],
   );
 
+  /* --------------------------- cloud trade log ------------------------ */
+
+  useEffect(() => {
+    if (!user?.id) return undefined;
+    let cancelled = false;
+    (async () => {
+      try {
+        await ensureJournalSession(user);
+        const rows = await fetchBacktestTrades(user.id);
+        if (cancelled) return;
+        setCloudState('synced');
+        if (rows.length) {
+          setTradeLog(rows);
+          return;
+        }
+        const localBacktest = tradeLogRef.current.filter((t) => t && t.kind === 'trade' && t.mode !== 'live');
+        if (localBacktest.length) {
+          for (const item of localBacktest) {
+            try {
+              await saveBacktestTrade(user, item);
+            } catch {
+              /* keep the other local rows */
+            }
+          }
+          if (!cancelled) setTradeLog(localBacktest.map((t) => ({ ...t, cloud: true })));
+        }
+      } catch (err) {
+        if (cancelled) return;
+        setCloudState('error');
+        schemaToastShownRef.current = true;
+        showToast(err?.message || 'Could not load the cloud trade log.', 'warn');
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id, showToast]);
+
+  const handleDeleteTrade = async (id) => {
+    setTradeLog((prev) => prev.filter((item) => item.id !== id));
+    if (user?.id && cloudState === 'synced') {
+      try {
+        await deleteBacktestTrade(user.id, id);
+      } catch (err) {
+        showToast(err?.message || 'Could not delete the trade from Supabase.', 'warn');
+      }
+    }
+  };
+
+  const handleResetSession = async () => {
+    setTradeLog((prev) => prev.filter((item) => !(item && item.kind !== 'setup' && item.mode !== 'live')));
+    if (user?.id && cloudState === 'synced') {
+      try {
+        await clearBacktestTrades(user.id);
+      } catch (err) {
+        showToast(err?.message || 'Could not reset the trade log in Supabase.', 'warn');
+      }
+    }
+    showToast('Backtest trade log reset.', 'success');
+  };
+
+  const handleSignOut = async () => {
+    setPlaying(false);
+    await supabaseSignOut();
+  };
+
   /* --------------------------- persistence ---------------------------- */
 
   useEffect(() => {
@@ -227,29 +377,122 @@ export default function App() {
       customSymbols,
       balance,
       riskPct,
+      riskMode,
+      fixedRiskUsd,
+      rr,
+      magnet,
       direction,
       slPips,
       tpPips,
       speed,
       rightPanelCollapsed: rightCollapsed,
       indicators,
+      syncDrawings,
     });
-  }, [watchlist, customSymbols, balance, riskPct, direction, slPips, tpPips, speed, rightCollapsed, indicators]);
+  }, [watchlist, customSymbols, balance, riskPct, riskMode, fixedRiskUsd, rr, magnet, syncDrawings, direction, slPips, tpPips, speed, rightCollapsed, indicators]);
 
   useEffect(() => {
     saveTrades(tradeLog);
   }, [tradeLog]);
 
-  // Drawings are loaded explicitly on each symbol/timeframe switch.
+  // Drawings are stored once per symbol and shared across every timeframe.
   useEffect(() => {
-    if (drawingsCtxRef.current !== ctxKey) return;
-    saveDrawings(symbol, timeframe, drawings);
-  }, [ctxKey, symbol, timeframe, drawings]);
+    if (drawingsSymbolRef.current !== symbol) return;
+    saveDrawings(symbol, drawings);
+    if (!user?.id || drawingsCloudState !== 'synced') return;
+    const targetSymbol = symbol;
+    const snapshot = drawings;
+    const previous = pendingDrawingSaveRef.current;
+    if (previous) {
+      window.clearTimeout(previous.timer);
+      if (previous.symbol !== targetSymbol) previous.flush();
+    }
+    const entry = {
+      symbol: targetSymbol,
+      timer: null,
+      flush: () => {
+        saveSymbolDrawings(user, targetSymbol, snapshot).catch((err) => {
+          setDrawingsCloudState('error');
+          if (!schemaToastShownRef.current) {
+            schemaToastShownRef.current = true;
+            showToast(err?.message || 'Could not save drawings to Supabase.', 'warn');
+          }
+        });
+      },
+    };
+    entry.timer = window.setTimeout(() => {
+      if (pendingDrawingSaveRef.current === entry) pendingDrawingSaveRef.current = null;
+      entry.flush();
+    }, 600);
+    pendingDrawingSaveRef.current = entry;
+  }, [symbol, drawings, user, drawingsCloudState, showToast]);
 
-  const loadDrawingsFor = (nextSymbol, nextTimeframe) => {
-    drawingsCtxRef.current = ctxKeyFor(nextSymbol, nextTimeframe);
-    setDrawings(loadDrawings(nextSymbol, nextTimeframe));
+  useEffect(
+    () => () => {
+      const pending = pendingDrawingSaveRef.current;
+      if (pending) {
+        window.clearTimeout(pending.timer);
+        pending.flush();
+        pendingDrawingSaveRef.current = null;
+      }
+    },
+    [],
+  );
+
+  // Cloud drawings: one saved list per user + symbol.
+  useEffect(() => {
+    if (!user?.id) return undefined;
+    let cancelled = false;
+    const targetSymbol = symbol;
+    const localSnapshot = JSON.stringify(drawingsRef.current);
+    // Drop a queued save for this symbol until the cloud copy is loaded, so
+    // an old or partial local list cannot overwrite newer cloud drawings.
+    const pending = pendingDrawingSaveRef.current;
+    if (pending) {
+      window.clearTimeout(pending.timer);
+      pendingDrawingSaveRef.current = null;
+      if (pending.symbol !== targetSymbol) pending.flush();
+    }
+    setDrawingsCloudState('local');
+    (async () => {
+      try {
+        const remote = await fetchSymbolDrawings(user.id, targetSymbol);
+        if (cancelled) return;
+        setDrawingsCloudState('synced');
+        if (remote.length) {
+          if (JSON.stringify(drawingsRef.current) === localSnapshot) {
+            saveDrawings(targetSymbol, remote);
+            setDrawings(remote);
+            setDrawingHistory([]);
+            setRedoHistory([]);
+            setSelectedDrawingId(null);
+          } else {
+            await saveSymbolDrawings(user, targetSymbol, drawingsRef.current);
+          }
+        } else if (drawingsRef.current.length) {
+          await saveSymbolDrawings(user, targetSymbol, drawingsRef.current);
+        }
+      } catch (err) {
+        if (cancelled) return;
+        setDrawingsCloudState('error');
+        if (!schemaToastShownRef.current) {
+          schemaToastShownRef.current = true;
+          showToast(err?.message || 'Could not load drawings from Supabase.', 'warn');
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id, symbol, showToast]);
+
+  const loadDrawingsFor = (nextSymbol) => {
+    drawingsSymbolRef.current = nextSymbol;
+    setDrawings(loadDrawings(nextSymbol));
     setDrawingHistory([]);
+    setRedoHistory([]);
+    setSelectedDrawingId(null);
+    setSelectBarMode(false);
   };
 
   /* -------------------------- candle loading -------------------------- */
@@ -263,13 +506,17 @@ export default function App() {
 
     const run = async () => {
       try {
-        const ttlMs = modeRef.current === 'live' ? LIVE_CANDLE_TTL_MS : CANDLE_CACHE_TTL_MS;
-        const data = await getCandles(symbol, timeframe, { ttlMs });
+        const data = await getCandles(symbol, timeframe);
         if (cancelled) return;
         const len = data.length;
         let start = 0;
         if (len > 1) start = Math.min(Math.max(1, Math.floor((len - 1) * 0.62)), Math.max(0, len - 8));
-        setCandles(data);
+        const pendingTick = liveTickRef.current;
+        const nextData =
+          modeRef.current === 'live' && pendingTick && pendingTick.symbol === symbol
+            ? applyPriceTickToCandles(data, pendingTick, getTimeframeMeta(timeframe), getSymbolMeta(symbol)) || data
+            : data;
+        setCandles(nextData);
         setCursor(start);
         setLoading(false);
       } catch (err) {
@@ -289,6 +536,12 @@ export default function App() {
   /* --------------------- watchlist quote loading ---------------------- */
 
   useEffect(() => {
+    // Live prices come from the WebSocket for the active symbol only, so do
+    // not spend REST credits on watchlist quote polling in Live mode.
+    if (mode === 'live') {
+      setQuotesLoading(false);
+      return undefined;
+    }
     if (!watchlistRef.current.length) {
       setQuotesLoading(false);
       return undefined;
@@ -328,107 +581,79 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [watchlistKey, apiKeyVersion, refreshNonce]);
+  }, [mode, watchlistKey, apiKeyVersion, refreshNonce]);
 
-  /* ----------------------- live active quote poll --------------------- */
+  /* ----------------------- live price WebSocket ----------------------- */
 
   useEffect(() => {
     if (mode !== 'live') return undefined;
-    let cancelled = false;
-    let first = true;
-    let timer = null;
+    if (!hasKey) {
+      setLiveStatus('closed');
+      setLiveError('No Twelve Data API key is set. Open Settings and add a key.');
+      return undefined;
+    }
+    const activeSymbol = symbol;
+    const activeMeta = getSymbolMeta(activeSymbol);
+    setLiveError('');
+    setLiveStatus('connecting');
+    liveTickRef.current = null;
 
-    const poll = async () => {
-      const initial = first;
-      first = false;
-      try {
-        const res = await fetchQuotes([symbol], {
-          force: true,
-          maxAgeMs: 0,
-          maxWaitMs: initial ? 65000 : 0,
+    const stop = startLivePriceStream({
+      apiKey: getApiKey(),
+      symbol: activeMeta.apiSymbol,
+      onStatus: (next) => {
+        setLiveStatus(next);
+        if (next === 'live') setLiveError('');
+      },
+      onError: (message) => {
+        setLiveError(message || 'Live price feed error.');
+      },
+      onTick: (tick) => {
+        const price = Number(tick.price);
+        if (!Number.isFinite(price) || price <= 0) return;
+        liveTickRef.current = { symbol: activeSymbol, price, timestamp: tick.timestamp };
+        const tf = getTimeframeMeta(timeframeRef.current);
+        setCandles((prev) => applyPriceTickToCandles(prev, tick, tf, activeMeta) || prev);
+        setQuotes((prev) => {
+          const existing = prev[activeSymbol];
+          const prevClose = Number(existing?.previousClose);
+          const baseline = Number(existing?.baselinePrice);
+          const lastCandle = candlesRef.current[candlesRef.current.length - 1];
+          const fallback =
+            lastCandle && Number.isFinite(lastCandle.close) && lastCandle.close > 0 ? lastCandle.close : price;
+          const base =
+            Number.isFinite(prevClose) && prevClose > 0
+              ? prevClose
+              : Number.isFinite(baseline) && baseline > 0
+                ? baseline
+                : fallback;
+          const change = price - base;
+          const percentChange = base > 0 ? (change / base) * 100 : 0;
+          return {
+            ...prev,
+            [activeSymbol]: {
+              ...(existing || {}),
+              symbol: activeMeta.apiSymbol,
+              apiSymbol: activeMeta.apiSymbol,
+              name: existing?.name || activeMeta.name || '',
+              price,
+              previousClose: base,
+              baselinePrice: base,
+              change,
+              percentChange,
+              updatedAt: Date.now(),
+            },
+          };
         });
-        if (cancelled) return;
-        const quote = res[symbol];
-        if (quote) {
-          setQuotes((prev) => ({ ...prev, [symbol]: quote }));
-          setQuotesUpdatedAt(Date.now());
-          setLiveError('');
-        }
-      } catch (err) {
-        if (cancelled) return;
-        if (err?.code === 'RATE_DEFERRED') return;
-        setLiveError(err?.message || 'Live price update failed.');
-      }
-    };
+        setQuotesUpdatedAt(Date.now());
+      },
+    });
 
-    poll();
-    timer = window.setInterval(poll, LIVE_QUOTE_POLL_MS);
     return () => {
-      cancelled = true;
-      window.clearInterval(timer);
+      stop();
+      liveTickRef.current = null;
     };
-  }, [mode, symbol, apiKeyVersion, refreshNonce]);
-
-  /* --------------------- live watchlist rotation poll ----------------- */
-
-  useEffect(() => {
-    if (mode !== 'live') return undefined;
-    let cancelled = false;
-    let rotate = 0;
-    let timer = null;
-
-    const tick = async () => {
-      const others = watchlistRef.current.filter((s) => s !== symbolRef.current);
-      if (!others.length) return;
-      const batch = [];
-      for (let i = 0; i < WATCHLIST_REFRESH_BATCH && i < others.length; i += 1) {
-        batch.push(others[(rotate + i) % others.length]);
-      }
-      const unique = [...new Set(batch)];
-      try {
-        const res = await fetchQuotes(unique, { force: true, maxAgeMs: 0, maxWaitMs: 0 });
-        if (cancelled) return;
-        rotate = (rotate + WATCHLIST_REFRESH_BATCH) % others.length;
-        if (Object.keys(res).length) {
-          setQuotes((prev) => ({ ...prev, ...res }));
-          setQuotesUpdatedAt(Date.now());
-        }
-      } catch (err) {
-        if (cancelled) return;
-        if (err?.code === 'RATE_DEFERRED' || err?.code === 'NETWORK' || err?.code === 'TIMEOUT') return;
-        if (err?.code === 'INVALID_KEY' || err?.code === 'NO_API_KEY') setQuotesError(err.message);
-      }
-    };
-
-    timer = window.setInterval(tick, LIVE_WATCHLIST_POLL_MS);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [mode, symbol, watchlistKey, apiKeyVersion]);
-
-  /* ------------------------ live candles refresh ---------------------- */
-
-  useEffect(() => {
-    if (mode !== 'live') return undefined;
-    let cancelled = false;
-
-    const refresh = async () => {
-      try {
-        const data = await getCandles(symbol, timeframe, { force: true, ttlMs: 0, maxWaitMs: 0 });
-        if (cancelled || !data?.length) return;
-        setCandles(data);
-      } catch {
-        /* silent background refresh; live quotes carry the price */
-      }
-    };
-
-    const timer = window.setInterval(refresh, LIVE_CANDLES_REFRESH_MS);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [mode, symbol, timeframe, apiKeyVersion, reloadNonce]);
+  }, [mode, symbol, hasKey, apiKeyVersion]);
 
   /* --------------------------- trade closing -------------------------- */
 
@@ -445,12 +670,15 @@ export default function App() {
       });
       const rounded = Math.round(pnl * 100) / 100;
       const pips = Math.round(pipsMoved * 100) / 100;
+      const outcome = rounded > 0.005 ? 'win' : rounded < -0.005 ? 'loss' : 'breakeven';
+      const balanceBefore = balanceRef.current || 1;
+      const rMultiple = trade.riskAmount > 0 ? rounded / trade.riskAmount : 0;
       const record = {
         id: createId('tr'),
         kind: 'trade',
         symbol: trade.symbol,
         timeframe: trade.timeframe,
-        mode: trade.mode,
+        mode: trade.mode === 'live' ? 'live' : 'backtest',
         direction: trade.direction,
         entryPrice: trade.entryPrice,
         exitPrice,
@@ -465,23 +693,35 @@ export default function App() {
         riskAmount: trade.riskAmount,
         pips,
         pnl: rounded,
+        pnlPct: balanceBefore > 0 ? (rounded / balanceBefore) * 100 : 0,
+        rMultiple,
+        outcome,
+        status: outcome,
         reason,
         openedAt: trade.openedAt,
         closedAt: new Date().toISOString(),
+        entryTime: trade.entryTime,
         exitTime: exitTime ?? Math.floor(Date.now() / 1000),
+        createdAt: new Date().toISOString(),
       };
-      setTradeLog((prev) => [record, ...prev].slice(0, 100));
+      setTradeLog((prev) => [record, ...prev].slice(0, 500));
       setBalance((prev) => Math.max(0, Math.round((prev + rounded) * 100) / 100));
       setPaperTrade(null);
       if (notify) {
         showToast(
-          `${reason} · ${trade.symbol} ${trade.direction === 'long' ? 'Long' : 'Short'} · ${fmtSignedUsd(rounded)}`,
+          `${reason} · ${trade.symbol} ${trade.direction === 'long' ? 'Long' : 'Short'} · ${fmtSignedUsd(rounded)} · ${rMultiple >= 0 ? '+' : ''}${rMultiple.toFixed(2)}R`,
           rounded < 0 ? 'info' : 'success',
         );
       }
+      if (user?.id && cloudState === 'synced') {
+        saveBacktestTrade(user, record).catch((err) => {
+          setCloudState('error');
+          showToast(err?.message || 'Could not save the trade to Supabase.', 'warn');
+        });
+      }
       return record;
     },
-    [showToast],
+    [showToast, user, cloudState],
   );
 
   const closeTradeAtMarket = (reason = 'Closed at market', notify = true) => {
@@ -601,6 +841,10 @@ export default function App() {
 
   const handleToolChange = (next) => {
     if (next !== 'cursor' && playing) setPlaying(false);
+    if (next !== 'cursor') {
+      setSelectBarMode(false);
+      setSelectedDrawingId(null);
+    }
     setTool(next);
   };
 
@@ -611,9 +855,17 @@ export default function App() {
     }
     setPlaying(false);
     setTool('cursor');
+    setSelectBarMode(false);
+    setSelectedDrawingId(null);
+    if (nextMode === 'live') {
+      setLogOpen(false);
+      setLiveError('');
+      setLiveStatus('connecting');
+    }
     if (nextMode === 'backtest') {
       setCursor((prev) => clamp(prev, 0, Math.max(0, candles.length - 1)));
       setLiveError('');
+      liveTickRef.current = null;
     }
     setMode(nextMode);
   };
@@ -629,7 +881,7 @@ export default function App() {
     setCandles([]);
     setLoading(true);
     setLoadError('');
-    loadDrawingsFor(clean, timeframe);
+    loadDrawingsFor(clean);
     setSymbol(clean);
     const nextMeta = getSymbolMeta(clean);
     setSlPips(nextMeta.defaultSlPips);
@@ -647,7 +899,8 @@ export default function App() {
     setCandles([]);
     setLoading(true);
     setLoadError('');
-    loadDrawingsFor(symbol, nextTimeframe);
+    setSelectBarMode(false);
+    setSelectedDrawingId(null);
     setTimeframe(nextTimeframe);
   };
 
@@ -699,22 +952,82 @@ export default function App() {
 
   /* -------------------------- drawings + tools ------------------------ */
 
+  const pushDrawingHistory = (snapshot) => {
+    setDrawingHistory((prev) => [...prev, { drawings: snapshot }].slice(-60));
+    setRedoHistory([]);
+  };
+
   const handleAddDrawing = (drawing) => {
-    setDrawingHistory((prev) => [...prev, { ctx: ctxKey, drawings }]);
-    setDrawings((prev) => [...prev, drawing]);
+    pushDrawingHistory(drawings);
+    const next = drawing.timeframe ? drawing : { ...drawing, timeframe };
+    setDrawings((prev) => [...prev, next]);
+  };
+
+  const handleUpdateDrawing = (updated) => {
+    if (!updated) return;
+    pushDrawingHistory(drawings);
+    setDrawings((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+  };
+
+  const handleDeleteDrawing = (id) => {
+    pushDrawingHistory(drawings);
+    setDrawings((prev) => prev.filter((item) => item.id !== id));
+    setSelectedDrawingId((prev) => (prev === id ? null : prev));
+  };
+
+  const handleCloneDrawing = (id) => {
+    const source = drawings.find((item) => item.id === id);
+    if (!source) return;
+    const clone = {
+      ...source,
+      id: createId('d'),
+      locked: false,
+      timeframe,
+      points: source.points.map((p) => ({ ...p })),
+    };
+    pushDrawingHistory(drawings);
+    setDrawings((prev) => [...prev, clone]);
+    setSelectedDrawingId(clone.id);
+    showToast('Drawing cloned.', 'info');
+  };
+
+  const handleToggleLock = (id) => {
+    pushDrawingHistory(drawings);
+    setDrawings((prev) => prev.map((item) => (item.id === id ? { ...item, locked: !item.locked } : item)));
   };
 
   const handleUndoDrawing = () => {
     if (!drawingHistory.length) return;
     const last = drawingHistory[drawingHistory.length - 1];
+    setRedoHistory((prev) => [...prev, { drawings }].slice(-60));
+    setDrawingHistory((prev) => prev.slice(0, -1));
     setDrawings(last.drawings);
-    setDrawingHistory(drawingHistory.slice(0, -1));
+    setSelectedDrawingId(null);
+  };
+
+  const handleRedoDrawing = () => {
+    if (!redoHistory.length) return;
+    const next = redoHistory[redoHistory.length - 1];
+    setDrawingHistory((prev) => [...prev, { drawings }].slice(-60));
+    setRedoHistory((prev) => prev.slice(0, -1));
+    setDrawings(next.drawings);
+    setSelectedDrawingId(null);
+  };
+
+  const handleToggleSyncDrawings = () => {
+    const next = !syncDrawings;
+    setSyncDrawings(next);
+    setSelectedDrawingId(null);
+    setDrawingHistory([]);
+    setRedoHistory([]);
+    showToast(`Sync Drawings Across Timeframes: ${next ? 'On' : 'Off'}`, 'info');
   };
 
   const handleClearDrawings = () => {
     if (!drawings.length) return;
-    setDrawingHistory((prev) => [...prev, { ctx: ctxKey, drawings }]);
+    pushDrawingHistory(drawings);
     setDrawings([]);
+    setSelectedDrawingId(null);
     showToast('All drawings cleared. Use Undo to restore them.', 'info');
   };
 
@@ -723,40 +1036,53 @@ export default function App() {
     setDirection(setupFromTool.direction);
     setSlPips(Math.round(setupFromTool.slPips * 10) / 10);
     setTpPips(Math.round(setupFromTool.tpPips * 10) / 10);
+    if (Number.isFinite(Number(setupFromTool.rr)) && Number(setupFromTool.rr) > 0) setRr(Number(setupFromTool.rr));
     showToast(
-      `Position plan synced to Setup: ${setupFromTool.direction === 'long' ? 'Long' : 'Short'} · SL ${pipsText(setupFromTool.slPips)} · TP ${pipsText(setupFromTool.tpPips)}`,
+      `Position plan synced to Setup: ${setupFromTool.direction === 'long' ? 'Long' : 'Short'} · SL ${pipsText(setupFromTool.slPips)} · TP ${pipsText(setupFromTool.tpPips)} · R:R 1:${Number(setupFromTool.rr || 2).toFixed(2)}`,
       'info',
     );
   };
 
+  const handleRrChange = (value) => {
+    const next = Number(value);
+    if (!Number.isFinite(next) || next <= 0) return;
+    const clamped = Math.min(100, Math.max(0.1, next));
+    setRr(clamped);
+    setTpPips(Math.round(slPips * clamped * 100) / 100);
+    if (selectedDrawing && (selectedDrawing.type === 'long' || selectedDrawing.type === 'short') && !selectedDrawing.locked) {
+      const updated = { ...selectedDrawing, rr: clamped };
+      pushDrawingHistory(drawings);
+      setDrawings((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+    }
+  };
+
+  const handleSlPipsChange = (value) => {
+    const next = Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : 0.1;
+    setSlPips(next);
+    setTpPips(Math.round(next * rr * 100) / 100);
+  };
+
   /* --------------------------- paper trading -------------------------- */
 
-  const handleOpenTrade = () => {
+  const handleOpenTrade = (overrideDirection) => {
+    if (mode !== 'backtest') return;
     if (paperTrade) {
       showToast('Close the open trade first.', 'info');
       return;
     }
-    const calc = buildTradeSetup({
-      direction,
-      entry: currentPriceRef.current,
-      slPips,
-      tpPips,
-      riskPct,
-      balance,
-      meta: symbolMeta,
-    });
+    const dir = overrideDirection === 'long' || overrideDirection === 'short' ? overrideDirection : direction;
+    const calc = computeSetupFor(dir);
     if (!calc.valid) {
       showToast(calc.error, 'warn');
       return;
     }
-    const entryTime =
-      mode === 'live' ? Math.floor(Date.now() / 1000) : lastVisible ? lastVisible.time : Math.floor(Date.now() / 1000);
+    const entryTime = lastVisible ? lastVisible.time : Math.floor(Date.now() / 1000);
     const trade = {
       id: createId('pt'),
       symbol,
       timeframe,
-      mode,
-      direction,
+      mode: 'backtest',
+      direction: dir,
       entryPrice: calc.entry,
       stopLoss: calc.stopLoss,
       takeProfit: calc.takeProfit,
@@ -765,7 +1091,7 @@ export default function App() {
       rr: calc.rr,
       lots: calc.lots,
       units: calc.units,
-      riskPct,
+      riskPct: effectiveRiskPct,
       riskAmount: calc.riskAmount,
       rewardAmount: calc.rewardAmount,
       openedAt: new Date().toISOString(),
@@ -773,7 +1099,7 @@ export default function App() {
     };
     setPaperTrade(trade);
     showToast(
-      `${direction === 'long' ? 'Long' : 'Short'} paper trade opened at ${fmtPrice(trade.entryPrice, symbolMeta)} · SL ${pipsText(trade.slPips)} · TP ${pipsText(trade.tpPips)}`,
+      `${dir === 'long' ? 'Long' : 'Short'} paper trade opened at ${fmtPrice(trade.entryPrice, symbolMeta)} · SL ${pipsText(trade.slPips)} · TP ${pipsText(trade.tpPips)}`,
       'success',
     );
   };
@@ -824,6 +1150,135 @@ export default function App() {
     closeTradeAtMarket('Closed at market');
   };
 
+  /* ------------------------- replay select bar ----------------------- */
+
+  const handleSelectCursor = (index) => {
+    if (paperTrade) {
+      showToast('Close the active trade before changing the replay point.', 'info');
+      return;
+    }
+    setPlaying(false);
+    setCursor(clamp(Number(index) || 0, 0, Math.max(0, candles.length - 1)));
+    setSelectBarMode(false);
+    setSelectedDrawingId(null);
+  };
+
+  const toggleSelectBarMode = () => {
+    if (mode !== 'backtest') return;
+    if (paperTrade) {
+      showToast('Close the active trade before selecting a new bar.', 'info');
+      return;
+    }
+    setPlaying(false);
+    setTool('cursor');
+    setSelectedDrawingId(null);
+    setSelectBarMode((value) => !value);
+  };
+
+  const handleJumpToLive = () => {
+    if (mode !== 'backtest') return;
+    if (paperTrade) {
+      showToast('Close the active trade before jumping to the latest bar.', 'info');
+      return;
+    }
+    setPlaying(false);
+    setSelectBarMode(false);
+    setCursor(Math.max(0, candles.length - 1));
+  };
+
+  const handleReplaySlider = (value) => {
+    if (paperTrade) return;
+    setPlaying(false);
+    setCursor(clamp(Number(value) || 0, 0, Math.max(0, candles.length - 1)));
+  };
+
+  /* -------------------------- fullscreen ----------------------------- */
+
+  const handleToggleFullscreen = () => {
+    const el = chartColumnRef.current;
+    if (!el) return;
+    if (!document.fullscreenElement) {
+      if (typeof el.requestFullscreen === 'function') {
+        el.requestFullscreen().catch(() => showToast('Fullscreen is not available here.', 'warn'));
+      }
+    } else if (typeof document.exitFullscreen === 'function') {
+      document.exitFullscreen().catch(() => {});
+    }
+  };
+
+  useEffect(() => {
+    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement) && document.fullscreenElement === chartColumnRef.current);
+    document.addEventListener('fullscreenchange', onFs);
+    return () => document.removeEventListener('fullscreenchange', onFs);
+  }, []);
+
+  /* -------------------------- shortcuts ------------------------------ */
+
+  useEffect(() => {
+    const onKey = (event) => {
+      const target = event.target;
+      if (target && (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable)) return;
+      if (symbolPickerOpen || settingsOpen) return;
+      const mod = event.ctrlKey || event.metaKey;
+      const key = String(event.key || '').toLowerCase();
+      if (mod && key === 'z') {
+        event.preventDefault();
+        if (event.shiftKey) handleRedoDrawing();
+        else handleUndoDrawing();
+        return;
+      }
+      if (mod && key === 'y') {
+        event.preventDefault();
+        handleRedoDrawing();
+        return;
+      }
+      if ((event.key === 'Delete' || event.key === 'Backspace') && selectedDrawingId) {
+        const item = drawings.find((d) => d.id === selectedDrawingId);
+        if (item && !item.locked) {
+          event.preventDefault();
+          handleDeleteDrawing(selectedDrawingId);
+        }
+        return;
+      }
+      if (event.code === 'Space' && mode === 'backtest') {
+        event.preventDefault();
+        togglePlay();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
+  const openLogTrade = useMemo(() => {
+    if (!paperTrade || mode !== 'backtest') return null;
+    const pnl = openPnl ? openPnl.pnl : 0;
+    const risk = Number(paperTrade.riskAmount) || 0;
+    return {
+      id: paperTrade.id,
+      kind: 'trade',
+      open: true,
+      mode: 'backtest',
+      symbol: paperTrade.symbol,
+      timeframe: paperTrade.timeframe,
+      direction: paperTrade.direction,
+      entryPrice: paperTrade.entryPrice,
+      stopLoss: paperTrade.stopLoss,
+      takeProfit: paperTrade.takeProfit,
+      slPips: paperTrade.slPips,
+      tpPips: paperTrade.tpPips,
+      rr: paperTrade.rr,
+      lots: paperTrade.lots,
+      pips: openPnl ? openPnl.pips : 0,
+      pnl,
+      pnlPct: balance > 0 ? (pnl / balance) * 100 : 0,
+      rMultiple: risk > 0 ? pnl / risk : 0,
+      outcome: 'open',
+      status: 'open',
+      openedAt: paperTrade.openedAt,
+      closedAt: null,
+    };
+  }, [paperTrade, mode, openPnl, balance]);
+
   /* ------------------------------ render ------------------------------ */
 
   const replayDisabled = loading || Boolean(loadError) || !candles.length;
@@ -832,7 +1287,7 @@ export default function App() {
 
   return (
     <div className="mt-app">
-      <header className="mt-topbar">
+      <header className={`mt-topbar${mode === 'live' ? ' has-live-badge' : ''}`}>
         <div className="mt-brand">
           <BrandMark />
           <span className="mt-brand-text">
@@ -879,9 +1334,39 @@ export default function App() {
           </span>
         </div>
 
+        {mode === 'live' ? (
+          <div
+            className={`ws-badge is-${liveStatus}`}
+            role="status"
+            title={
+              liveError ||
+              (liveStatus === 'live'
+                ? 'Streaming live price ticks over WebSocket'
+                : liveStatus === 'closed'
+                  ? 'No ticks have arrived. The market may be closed.'
+                  : 'Connecting to the live WebSocket feed...')
+            }
+          >
+            <i className="ws-badge-dot" aria-hidden="true" />
+            <span>{liveStatus === 'live' ? 'LIVE (WS)' : liveStatus === 'closed' ? 'MARKET CLOSED' : 'CONNECTING...'}</span>
+          </div>
+        ) : null}
+
         <div className="topbar-spacer" />
 
         <div className="topbar-actions">
+          <button
+            type="button"
+            className={`sync-toggle${syncDrawings ? ' is-active' : ''}`}
+            aria-pressed={syncDrawings}
+            aria-label="Sync Drawings Across Timeframes"
+            title={`Sync Drawings Across Timeframes: ${syncDrawings ? 'On' : 'Off'}`}
+            onClick={handleToggleSyncDrawings}
+          >
+            <Link2 size={14} />
+            <span className="sync-toggle-label">Sync Drawings Across Timeframes</span>
+            <span className="sync-toggle-state">{syncDrawings ? 'ON' : 'OFF'}</span>
+          </button>
           <button
             type="button"
             className="icon-button"
@@ -1014,27 +1499,68 @@ export default function App() {
                 ))}
               </select>
             </label>
+            <button
+              type="button"
+              className={`replay-toggle-btn${selectBarMode ? ' is-active' : ''}`}
+              aria-pressed={selectBarMode}
+              title="Select a bar on the chart to start the replay from"
+              disabled={replayDisabled}
+              onClick={toggleSelectBarMode}
+            >
+              <Scissors size={12} /> Select Bar
+            </button>
+            <button
+              type="button"
+              className="replay-toggle-btn"
+              title="Jump to the latest bar"
+              onClick={handleJumpToLive}
+              disabled={replayDisabled || atEnd}
+            >
+              <SkipForward size={12} /> Jump to Live
+            </button>
           </>
         ) : (
           <>
-            <div className={`live-pill${liveError ? ' has-error' : ''}`}>
+            <div className={`live-pill${liveError || liveStatus === 'closed' ? ' has-error' : ''}`}>
               <i className="status-dot" />
-              <span>{liveError ? 'Live updates paused' : 'Live market'}</span>
+              <span>
+                {liveError
+                  ? 'Live feed issue'
+                  : liveStatus === 'live'
+                    ? 'WebSocket feed'
+                    : liveStatus === 'closed'
+                      ? 'No ticks'
+                      : 'Connecting live feed'}
+              </span>
             </div>
             <span
               className="live-updated"
-              title={liveError || (liveQuote?.updatedAt ? `Last quote ${new Date(liveQuote.updatedAt).toLocaleTimeString()}` : '')}
+              title={liveError || (liveQuote?.updatedAt ? `Last tick ${new Date(liveQuote.updatedAt).toLocaleTimeString()}` : '')}
             >
               {liveError
                 ? liveError
                 : liveQuote?.updatedAt
-                  ? `Quote ${fmtTime(liveQuote.updatedAt)} · every ${LIVE_QUOTE_POLL_MS / 1000}s`
-                  : `Polling every ${LIVE_QUOTE_POLL_MS / 1000}s`}
+                  ? `Last tick ${fmtTime(liveQuote.updatedAt)} · ${symbol}`
+                  : liveStatus === 'closed'
+                    ? 'Market closed or no ticks yet — waiting for a price tick'
+                    : 'Waiting for the first WebSocket price tick'}
             </span>
           </>
         )}
 
         <div className="subbar-spacer" />
+
+        {mode === 'backtest' ? (
+          <button
+            type="button"
+            className={`refresh-btn log-toggle-btn${logOpen ? ' is-active' : ''}`}
+            aria-pressed={logOpen}
+            title="Open backtesting trade log"
+            onClick={() => setLogOpen((value) => !value)}
+          >
+            <History size={13} /> Trade Log
+          </button>
+        ) : null}
 
         <button
           type="button"
@@ -1053,23 +1579,40 @@ export default function App() {
           onToolChange={handleToolChange}
           canUndo={drawingHistory.length > 0}
           onUndo={handleUndoDrawing}
+          canRedo={redoHistory.length > 0}
+          onRedo={handleRedoDrawing}
           onClear={handleClearDrawings}
-          hasDrawings={drawings.length > 0}
+          hasDrawings={chartDrawings.length > 0}
         />
 
-        <main className="chart-column">
+        <main className="chart-column" ref={chartColumnRef}>
           <TradingChart
             candles={visibleCandles}
+            allCandles={candles}
+            cursor={cursor}
+            onSelectCursor={handleSelectCursor}
+            selectBarMode={selectBarMode}
+            magnet={magnet}
+            onToggleMagnet={() => setMagnet((value) => !value)}
+            rr={rr}
+            selectedId={selectedDrawingId}
+            onSelectDrawing={setSelectedDrawingId}
+            onUpdateDrawing={handleUpdateDrawing}
+            onDeleteDrawing={handleDeleteDrawing}
+            onCloneDrawing={handleCloneDrawing}
+            onToggleLock={handleToggleLock}
+            isFullscreen={isFullscreen}
+            onToggleFullscreen={handleToggleFullscreen}
             symbol={symbol}
             symbolMeta={symbolMeta}
             timeframe={timeframe}
             resetKey={resetKey}
             mode={mode}
             indicators={indicators}
-            drawings={drawings}
+            drawings={chartDrawings}
             onAddDrawing={handleAddDrawing}
             tool={tool}
-            onToolChange={setTool}
+            onToolChange={handleToolChange}
             onPositionDrawn={handlePositionDrawn}
             paperTrade={paperTrade}
             currentPrice={currentPrice}
@@ -1078,6 +1621,41 @@ export default function App() {
             hasKey={hasKey}
             onRetry={handleReload}
             onOpenSettings={() => setSettingsOpen(true)}
+          />
+
+          {mode === 'backtest' ? (
+            <div className="replay-timeline">
+              <span className="replay-timeline-label">TIMELINE</span>
+              <input
+                type="range"
+                className="replay-slider"
+                min="0"
+                max={Math.max(0, candles.length - 1)}
+                step="1"
+                value={clamp(cursor, 0, Math.max(0, candles.length - 1))}
+                disabled={replayDisabled || Boolean(paperTrade)}
+                onChange={(event) => handleReplaySlider(event.target.value)}
+                onPointerUp={() => {
+                  if (selectBarMode) setSelectBarMode(false);
+                }}
+                aria-label="Replay timeline. Drag to choose the cut bar."
+                title={paperTrade ? 'Close the active trade to move the timeline' : 'Drag to move the replay cut'}
+                style={{ '--fill': `${clamp(replayPercent, 0, 100)}%` }}
+              />
+              <span className="replay-timeline-count">
+                {candles.length ? `Bar ${clamp(cursor + 1, 1, candles.length)} / ${candles.length}` : '—'}
+              </span>
+            </div>
+          ) : null}
+
+          <BacktestTradeLog
+            open={mode === 'backtest' && logOpen}
+            onClose={() => setLogOpen(false)}
+            trades={tradeLog}
+            openTrade={openLogTrade}
+            onDeleteTrade={handleDeleteTrade}
+            onResetSession={handleResetSession}
+            cloudState={cloudState}
           />
         </main>
 
@@ -1119,19 +1697,24 @@ export default function App() {
               onBalanceChange={setBalance}
               riskPct={riskPct}
               onRiskPctChange={setRiskPct}
+              riskMode={riskMode}
+              onRiskModeChange={setRiskMode}
+              fixedRiskUsd={fixedRiskUsd}
+              onFixedRiskUsdChange={setFixedRiskUsd}
+              rr={rr}
+              onRrChange={handleRrChange}
               direction={direction}
               onDirectionChange={setDirection}
               slPips={slPips}
-              onSlPipsChange={setSlPips}
-              tpPips={tpPips}
-              onTpPipsChange={setTpPips}
+              onSlPipsChange={handleSlPipsChange}
               setup={setup}
+              setupLong={setupLong}
+              setupShort={setupShort}
+              positionTool={selectedPositionTool}
               paperTrade={paperTrade}
               openPnl={openPnl}
               onOpenTrade={handleOpenTrade}
-              onLogSetup={handleLogSetup}
               onCloseTrade={handleCloseTrade}
-              tradeLog={tradeLog}
             />
           </aside>
         )}
@@ -1151,6 +1734,8 @@ export default function App() {
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         onSaved={handleSettingsSaved}
+        user={user}
+        onSignOut={handleSignOut}
       />
 
       {toast ? (
@@ -1163,4 +1748,45 @@ export default function App() {
       ) : null}
     </div>
   );
+}
+
+export default function App() {
+  const [user, setUser] = useState(null);
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    getSessionUser()
+      .then((sessionUser) => {
+        if (!active) return;
+        setUser(sessionUser);
+        setReady(true);
+      })
+      .catch(() => {
+        if (active) setReady(true);
+      });
+    const unsubscribe = onAuthStateChange((event, nextUser) => {
+      if (!active) return;
+      if (event === 'SIGNED_OUT') setUser(null);
+      else if (nextUser) setUser(nextUser);
+      setReady(true);
+    });
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
+  }, []);
+
+  if (!ready) {
+    return (
+      <div className="auth-screen">
+        <div className="auth-card auth-loading-card" role="status">
+          <Loader2 size={18} className="spin" />
+          <span>Loading…</span>
+        </div>
+      </div>
+    );
+  }
+  if (!user) return <AuthScreen />;
+  return <Workspace key={user.id} user={user} />;
 }

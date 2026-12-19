@@ -15,8 +15,8 @@ export const TOOL_HINTS = {
   horizontal: 'Support / resistance — click a price level. Esc cancels.',
   ray: 'Ray — click the start, then click a point in the direction. Esc cancels.',
   channel: 'Parallel channel — click the start, click the end, then set the width. Esc cancels.',
-  long: 'Long position — click the entry, then click the stop loss. Take profit is set at 2R.',
-  short: 'Short position — click the entry, then click the stop loss. Take profit is set at 2R.',
+  long: 'Long position — click the entry, then click the stop loss. TP follows the R:R setting.',
+  short: 'Short position — click the entry, then click the stop loss. TP follows the R:R setting.',
   rect: 'Zone box — click two opposite corners. Esc cancels.',
   text: 'Text note — click the chart, type the note, then press Enter.',
 };

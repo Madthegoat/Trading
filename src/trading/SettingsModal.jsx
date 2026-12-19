@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Eye, EyeOff, KeyRound, X } from 'lucide-react';
+import { Check, Eye, EyeOff, KeyRound, LogOut, UserRound, X } from 'lucide-react';
 import { getApiKey, getStoredApiKey, hasCustomApiKey, saveStoredApiKey } from './marketData.js';
 
-export default function SettingsModal({ open, onClose, onSaved }) {
+export default function SettingsModal({ open, onClose, onSaved, user, onSignOut }) {
   const [value, setValue] = useState('');
   const [reveal, setReveal] = useState(false);
   const [error, setError] = useState('');
@@ -67,6 +67,28 @@ export default function SettingsModal({ open, onClose, onSaved }) {
         </div>
 
         <div className="modal-body">
+          {user ? (
+            <div className="account-row">
+              <span className="account-avatar">
+                <UserRound size={15} />
+              </span>
+              <span className="account-info">
+                <strong>{user.name || user.email}</strong>
+                <em>{user.email}</em>
+              </span>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  onClose();
+                  onSignOut?.();
+                }}
+              >
+                <LogOut size={13} /> Sign out
+              </button>
+            </div>
+          ) : null}
+
           <div className={`key-status${effectiveKey ? ' is-ok' : ' is-missing'}`}>
             <span className="key-status-icon">
               {effectiveKey ? <Check size={14} /> : <KeyRound size={14} />}

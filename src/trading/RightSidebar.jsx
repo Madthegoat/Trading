@@ -1,9 +1,8 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownRight,
   ArrowUpRight,
   Crosshair,
-  History,
   Plus,
   RefreshCw,
   SlidersHorizontal,
@@ -19,7 +18,7 @@ import {
   fmtTime,
   fmtUsd,
 } from '../utils/format.js';
-import { INDICATOR_META } from './config.js';
+import { INDICATOR_META, RR_PRESETS } from './config.js';
 import { getSymbolMeta, pipsText } from './market.js';
 
 function Swatch({ kind, color }) {
@@ -64,21 +63,32 @@ export default function RightSidebar({
   onBalanceChange,
   riskPct,
   onRiskPctChange,
+  riskMode,
+  onRiskModeChange,
+  fixedRiskUsd,
+  onFixedRiskUsdChange,
+  rr,
+  onRrChange,
   direction,
   onDirectionChange,
   slPips,
   onSlPipsChange,
-  tpPips,
-  onTpPipsChange,
   setup,
+  setupLong,
+  setupShort,
+  positionTool,
   paperTrade,
   openPnl,
   onOpenTrade,
-  onLogSetup,
   onCloseTrade,
-  tradeLog,
 }) {
   const [filter, setFilter] = useState('all');
+  const [customRr, setCustomRr] = useState('');
+  const isPresetRr = RR_PRESETS.includes(Number(rr));
+
+  useEffect(() => {
+    setCustomRr('');
+  }, [positionTool?.rr, positionTool?.entryPrice, positionTool?.stopLoss, positionTool?.direction]);
 
   const rows = useMemo(() => {
     const mapped = watchlist.map((symbol) => {
@@ -217,12 +227,13 @@ export default function RightSidebar({
       </section>
 
       {/* ------------------------ Setup / Order --------------------------- */}
-      <section className="panel-section" aria-label="Trade setup and order panel">
+      {mode === 'backtest' ? (
+      <section className="panel-section" aria-label="Backtest execution panel">
         <div className="panel-head">
           <span className="panel-title">
-            <Crosshair size={13} strokeWidth={2} /> Setup / Order
+            <Crosshair size={13} strokeWidth={2} /> Backtest Execution
           </span>
-          <span className="panel-meta">{mode === 'backtest' ? 'Replay execution' : 'Live paper'}</span>
+          <span className="panel-meta">Replay only</span>
         </div>
 
         {paperTrade ? (
@@ -276,11 +287,7 @@ export default function RightSidebar({
               <button type="button" className="btn btn-block btn-sm" onClick={onCloseTrade}>
                 Close trade at market
               </button>
-              {mode === 'backtest' ? (
-                <div className="active-note">Replay controls can step forward only while a trade is open.</div>
-              ) : (
-                <div className="active-note">The trade closes when price touches SL or TP.</div>
-              )}
+              <div className="active-note">Step forward to test the trade. It closes at SL or TP automatically.</div>
             </div>
           </div>
         ) : null}
@@ -309,6 +316,54 @@ export default function RightSidebar({
           <strong>{currentPrice != null && Number.isFinite(currentPrice) ? fmtPrice(currentPrice, symbolMeta) : '—'}</strong>
         </div>
 
+        {positionTool ? (
+          <div className="tool-setup-note">
+            Using the selected {positionTool.direction === 'long' ? 'Long' : 'Short'} Position Tool · entry{' '}
+            {fmtPrice(positionTool.entryPrice, symbolMeta)} · SL {fmtPrice(positionTool.stopLoss, symbolMeta)} · TP{' '}
+            {fmtPrice(positionTool.takeProfit, symbolMeta)}
+          </div>
+        ) : null}
+
+        <div className="setup-field setup-field-wide">
+          <span>Risk-to-Reward ratio</span>
+          <div className="rr-row">
+            <div className="rr-presets" role="group" aria-label="Risk to reward presets">
+              {RR_PRESETS.map((value) => (
+                <button
+                  key={value}
+                  type="button"
+                  className={`rr-btn${Number(rr) === value ? ' is-active' : ''}`}
+                  aria-pressed={Number(rr) === value}
+                  onClick={() => {
+                    onRrChange(value);
+                    setCustomRr('');
+                  }}
+                >
+                  1:{value}
+                </button>
+              ))}
+            </div>
+            <span className="input-wrap rr-custom">
+              <input
+                type="number"
+                min="0.1"
+                step="0.1"
+                value={isPresetRr && customRr === '' ? '' : rr}
+                placeholder="Custom"
+                onFocus={(event) => event.target.select()}
+                onChange={(event) => {
+                  const raw = event.target.value;
+                  setCustomRr(raw);
+                  const next = Number(raw);
+                  if (raw !== '' && Number.isFinite(next) && next > 0 && next <= 100) onRrChange(next);
+                }}
+                aria-label="Custom risk to reward ratio (reward per one risk)"
+              />
+              <em className="input-suffix">R</em>
+            </span>
+          </div>
+        </div>
+
         <div className="setup-grid">
           <label className="setup-field">
             <span>Balance</span>
@@ -326,22 +381,6 @@ export default function RightSidebar({
             </span>
           </label>
           <label className="setup-field">
-            <span>Risk per trade</span>
-            <span className="input-wrap">
-              <input
-                type="number"
-                min="0.1"
-                max="100"
-                step="0.1"
-                value={riskPct}
-                onFocus={(event) => event.target.select()}
-                onChange={(event) => onRiskPctChange(Number(event.target.value))}
-                aria-label="Risk percent per trade"
-              />
-              <em className="input-suffix">%</em>
-            </span>
-          </label>
-          <label className="setup-field">
             <span>Stop loss</span>
             <span className="input-wrap">
               <input
@@ -356,21 +395,64 @@ export default function RightSidebar({
               <em className="input-suffix">pips</em>
             </span>
           </label>
-          <label className="setup-field">
-            <span>Take profit</span>
-            <span className="input-wrap">
-              <input
-                type="number"
-                min="0.1"
-                step="1"
-                value={tpPips}
-                onFocus={(event) => event.target.select()}
-                onChange={(event) => onTpPipsChange(Number(event.target.value))}
-                aria-label="Take profit in pips"
-              />
-              <em className="input-suffix">pips</em>
-            </span>
-          </label>
+        </div>
+
+        <div className="risk-mode-block">
+          <div className="risk-mode-head">
+            <span>Risk per trade</span>
+            <div className="risk-mode-toggle" role="group" aria-label="Risk mode">
+              <button
+                type="button"
+                className={riskMode === 'pct' ? 'is-active' : ''}
+                aria-pressed={riskMode === 'pct'}
+                onClick={() => onRiskModeChange('pct')}
+              >
+                Percent
+              </button>
+              <button
+                type="button"
+                className={riskMode === 'usd' ? 'is-active' : ''}
+                aria-pressed={riskMode === 'usd'}
+                onClick={() => onRiskModeChange('usd')}
+              >
+                Fixed $
+              </button>
+            </div>
+          </div>
+          {riskMode === 'pct' ? (
+            <label className="setup-field">
+              <span className="sr-only">Risk percent per trade</span>
+              <span className="input-wrap">
+                <input
+                  type="number"
+                  min="0.1"
+                  max="100"
+                  step="0.1"
+                  value={riskPct}
+                  onFocus={(event) => event.target.select()}
+                  onChange={(event) => onRiskPctChange(Number(event.target.value))}
+                  aria-label="Risk percent per trade"
+                />
+                <em className="input-suffix">%</em>
+              </span>
+            </label>
+          ) : (
+            <label className="setup-field">
+              <span className="sr-only">Fixed risk in US dollars</span>
+              <span className="input-wrap">
+                <input
+                  type="number"
+                  min="1"
+                  step="10"
+                  value={fixedRiskUsd}
+                  onFocus={(event) => event.target.select()}
+                  onChange={(event) => onFixedRiskUsdChange(Number(event.target.value))}
+                  aria-label="Fixed risk in US dollars"
+                />
+                <em className="input-suffix">USD</em>
+              </span>
+            </label>
+          )}
         </div>
 
         {setup.valid ? (
@@ -409,92 +491,28 @@ export default function RightSidebar({
         )}
 
         {!paperTrade ? (
-          <div className="setup-actions">
-            <button type="button" className="btn btn-primary btn-block" disabled={!setup.valid} onClick={onOpenTrade}>
-              {isLong ? <ArrowUpRight size={15} /> : <ArrowDownRight size={15} />}
-              Open {isLong ? 'Long' : 'Short'} Trade
+          <div className="setup-actions setup-actions-split">
+            <button
+              type="button"
+              className={`btn btn-block${isLong ? ' btn-primary' : ''}`}
+              disabled={!setupLong.valid}
+              onClick={() => onOpenTrade('long')}
+            >
+              <ArrowUpRight size={15} /> Open Long
             </button>
-            <button type="button" className="btn btn-block btn-sm" disabled={!setup.valid} onClick={onLogSetup}>
-              Log setup
+            <button
+              type="button"
+              className={`btn btn-block${!isLong ? ' btn-primary' : ''}`}
+              disabled={!setupShort.valid}
+              onClick={() => onOpenTrade('short')}
+            >
+              <ArrowDownRight size={15} /> Open Short
             </button>
           </div>
         ) : null}
       </section>
+      ) : null}
 
-      {/* ---------------------------- Trade log --------------------------- */}
-      <section className="panel-section panel-section-last" aria-label="Trade log">
-        <div className="panel-head">
-          <span className="panel-title">
-            <History size={13} strokeWidth={2} /> Trade Log
-          </span>
-          <span className="panel-meta">
-            {tradeLog.length} {tradeLog.length === 1 ? 'entry' : 'entries'}
-          </span>
-        </div>
-
-        {tradeLog.length === 0 ? (
-          <div className="empty-note">No setups or trades yet. Open a paper trade or log a setup to see it here.</div>
-        ) : (
-          <div className="trade-log">
-            {tradeLog.slice(0, 40).map((item) => {
-              const itemMeta = getSymbolMeta(item.symbol);
-              if (item.kind === 'setup') {
-                return (
-                  <div className="log-row" key={item.id}>
-                    <div className="log-left">
-                      <span className={`log-side side-${item.direction}`}>
-                        {item.direction === 'long' ? <ArrowUpRight size={12} /> : <ArrowDownRight size={12} />}
-                      </span>
-                      <div className="log-text">
-                        <div className="log-symbol">
-                          {item.symbol}
-                          <span className="log-tag">{item.mode === 'live' ? 'Live' : 'Replay'}</span>
-                        </div>
-                        <div className="log-sub">
-                          Planned {item.direction} · entry {fmtPrice(item.entryPrice, itemMeta)} · {pipsText(item.slPips)} /{' '}
-                          {pipsText(item.tpPips)}
-                        </div>
-                      </div>
-                    </div>
-                    <div className="log-right">
-                      <span className="planned-badge">Plan</span>
-                      <em>R:R 1:{fmtNumber(item.rr, 2)}</em>
-                    </div>
-                  </div>
-                );
-              }
-              const pnl = Number(item.pnl) || 0;
-              return (
-                <div className="log-row" key={item.id}>
-                  <div className="log-left">
-                    <span className={`log-side side-${item.direction}`}>
-                      {item.direction === 'long' ? <ArrowUpRight size={12} /> : <ArrowDownRight size={12} />}
-                    </span>
-                    <div className="log-text">
-                      <div className="log-symbol">
-                        {item.symbol}
-                        <span className="log-tag">{item.mode === 'live' ? 'Live' : 'Replay'}</span>
-                        {item.timeframe ? <span className="log-tag">{item.timeframe}</span> : null}
-                      </div>
-                      <div className="log-sub">
-                        {item.reason || 'Closed'} · {fmtPrice(item.entryPrice, itemMeta)} → {fmtPrice(item.exitPrice, itemMeta)}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="log-right">
-                    <span className={`log-pnl${pnl < 0 ? ' is-neg' : ''}`}>{fmtSignedUsd(pnl)}</span>
-                    <em>
-                      {item.pips >= 0 ? '+' : ''}
-                      {fmtPips(item.pips)} pips
-                    </em>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-        <div className="panel-foot-note">Paper trading only. All fills are simulated.</div>
-      </section>
     </>
   );
 }
