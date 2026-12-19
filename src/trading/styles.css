@@ -3051,6 +3051,18 @@ button {
   color: #7b7b7b;
   white-space: nowrap;
 }
+.replay-timestamp {
+  flex: 0 0 auto;
+  padding: 3px 8px;
+  border: 1px solid #2a2a2a;
+  border-radius: 5px;
+  background: #0b0b0b;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  color: #f0f0f0;
+  white-space: nowrap;
+}
 
 /* ==================================================================
    Chart controls + drawing quick action bar

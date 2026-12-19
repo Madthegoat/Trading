@@ -22,7 +22,7 @@ import {
   SkipForward,
 } from 'lucide-react';
 import { computePnl, evaluatePositionOnCandle, getOpenPnl } from './utils/calc.js';
-import { fmtPct, fmtPrice, fmtSignedUsd, fmtTime } from './utils/format.js';
+import { fmtCandleTime, fmtPct, fmtPrice, fmtSignedUsd, fmtTime } from './utils/format.js';
 import {
   DEFAULT_SYMBOL,
   DEFAULT_SPEED,
@@ -73,6 +73,29 @@ import {
 
 function clamp(value, min, max) {
   return Math.min(Math.max(value, min), max);
+}
+
+/** Default replay cut for a freshly loaded dataset. */
+function defaultReplayIndex(length) {
+  if (length <= 1) return 0;
+  return Math.min(Math.max(1, Math.floor((length - 1) * 0.62)), Math.max(0, length - 8));
+}
+
+/** Index of the last candle whose open time is at or before the timestamp. */
+function lastBarIndexAtOrBefore(candles, timestamp) {
+  let lo = 0;
+  let hi = candles.length - 1;
+  let found = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (candles[mid].time <= timestamp) {
+      found = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return found;
 }
 
 function BrandMark() {
@@ -132,7 +155,9 @@ function Workspace({ user }) {
   const [reloadNonce, setReloadNonce] = useState(0);
   const [refreshNonce, setRefreshNonce] = useState(0);
   const [apiKeyVersion, setApiKeyVersion] = useState(0);
-  const [cursor, setCursor] = useState(0);
+  // One shared replay cut (Unix seconds) for every timeframe. The visible
+  // bar index is derived from this timestamp for the active dataset.
+  const [replayTimestamp, setReplayTimestamp] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [tool, setTool] = useState('cursor');
 
@@ -171,6 +196,7 @@ function Workspace({ user }) {
   const timeframeRef = useRef(timeframe);
   const candlesRef = useRef(candles);
   const liveTickRef = useRef(null);
+  const replayTimestampRef = useRef(replayTimestamp);
   const pendingDrawingSaveRef = useRef(null);
   const schemaToastShownRef = useRef(false);
   modeRef.current = mode;
@@ -181,6 +207,7 @@ function Workspace({ user }) {
   drawingsRef.current = drawings;
   timeframeRef.current = timeframe;
   candlesRef.current = candles;
+  replayTimestampRef.current = replayTimestamp;
 
   /* ------------------------------ derived ----------------------------- */
 
@@ -188,11 +215,18 @@ function Workspace({ user }) {
   const watchlistKey = watchlist.join('|');
   const hasKey = hasApiKey();
 
+  const cursor = useMemo(() => {
+    if (!candles.length) return 0;
+    const ts = Number(replayTimestamp);
+    if (!Number.isFinite(ts) || ts <= 0) return defaultReplayIndex(candles.length);
+    const idx = lastBarIndexAtOrBefore(candles, ts);
+    return idx < 0 ? 0 : idx;
+  }, [candles, replayTimestamp]);
+
   const visibleCandles = useMemo(() => {
     if (mode !== 'backtest') return candles;
     if (!candles.length) return [];
-    const end = clamp(cursor, 0, candles.length - 1);
-    return candles.slice(0, end + 1);
+    return candles.slice(0, cursor + 1);
   }, [mode, candles, cursor]);
 
   const liveQuote = quotes[symbol];
@@ -508,16 +542,20 @@ function Workspace({ user }) {
       try {
         const data = await getCandles(symbol, timeframe);
         if (cancelled) return;
-        const len = data.length;
-        let start = 0;
-        if (len > 1) start = Math.min(Math.max(1, Math.floor((len - 1) * 0.62)), Math.max(0, len - 8));
+        // Keep the shared replay cut when switching timeframes. Only set a
+        // default cut when there is no timestamp yet or it is before the data.
+        const currentTs = replayTimestampRef.current;
+        if (!currentTs || currentTs < data[0].time) {
+          const nextTs = data[defaultReplayIndex(data.length)].time;
+          replayTimestampRef.current = nextTs;
+          setReplayTimestamp(nextTs);
+        }
         const pendingTick = liveTickRef.current;
         const nextData =
           modeRef.current === 'live' && pendingTick && pendingTick.symbol === symbol
             ? applyPriceTickToCandles(data, pendingTick, getTimeframeMeta(timeframe), getSymbolMeta(symbol)) || data
             : data;
         setCandles(nextData);
-        setCursor(start);
         setLoading(false);
       } catch (err) {
         if (cancelled) return;
@@ -761,7 +799,7 @@ function Workspace({ user }) {
           showToast('Close the active trade before rewinding.', 'info');
           return;
         }
-        setCursor(0);
+        setReplayTimestamp(candles[0].time);
         return;
       }
 
@@ -770,7 +808,8 @@ function Workspace({ user }) {
           showToast('Close the active trade before stepping back.', 'info');
           return;
         }
-        setCursor(Math.max(0, startIdx + steps));
+        const prevIdx = Math.max(0, startIdx + steps);
+        setReplayTimestamp(candles[prevIdx].time);
         return;
       }
 
@@ -791,7 +830,7 @@ function Workspace({ user }) {
         }
         idx = i;
       }
-      setCursor(idx);
+      setReplayTimestamp(candles[idx].time);
       if (closed) {
         finalizeTrade(
           closed.trade,
@@ -863,7 +902,6 @@ function Workspace({ user }) {
       setLiveStatus('connecting');
     }
     if (nextMode === 'backtest') {
-      setCursor((prev) => clamp(prev, 0, Math.max(0, candles.length - 1)));
       setLiveError('');
       liveTickRef.current = null;
     }
@@ -1158,7 +1196,8 @@ function Workspace({ user }) {
       return;
     }
     setPlaying(false);
-    setCursor(clamp(Number(index) || 0, 0, Math.max(0, candles.length - 1)));
+    const idx = clamp(Number(index) || 0, 0, Math.max(0, candles.length - 1));
+    if (candles[idx]) setReplayTimestamp(candles[idx].time);
     setSelectBarMode(false);
     setSelectedDrawingId(null);
   };
@@ -1183,13 +1222,14 @@ function Workspace({ user }) {
     }
     setPlaying(false);
     setSelectBarMode(false);
-    setCursor(Math.max(0, candles.length - 1));
+    if (candles.length) setReplayTimestamp(candles[candles.length - 1].time);
   };
 
   const handleReplaySlider = (value) => {
     if (paperTrade) return;
     setPlaying(false);
-    setCursor(clamp(Number(value) || 0, 0, Math.max(0, candles.length - 1)));
+    const idx = clamp(Number(value) || 0, 0, Math.max(0, candles.length - 1));
+    if (candles[idx]) setReplayTimestamp(candles[idx].time);
   };
 
   /* -------------------------- fullscreen ----------------------------- */
@@ -1608,6 +1648,7 @@ function Workspace({ user }) {
             timeframe={timeframe}
             resetKey={resetKey}
             mode={mode}
+            replayTimestamp={replayTimestamp}
             indicators={indicators}
             drawings={chartDrawings}
             onAddDrawing={handleAddDrawing}
@@ -1644,6 +1685,9 @@ function Workspace({ user }) {
               />
               <span className="replay-timeline-count">
                 {candles.length ? `Bar ${clamp(cursor + 1, 1, candles.length)} / ${candles.length}` : '—'}
+              </span>
+              <span className="replay-timestamp" title="Shared replay time — same moment on every timeframe">
+                {candles.length ? fmtCandleTime(candles[cursor].time, timeframe) : '—'}
               </span>
             </div>
           ) : null}

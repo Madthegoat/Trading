@@ -832,7 +832,14 @@ export default function TradingChart({
     try {
       if (isReset || !prevRange) {
         const span = Math.min(DEFAULT_VISIBLE, Math.max(8, candles.length + RIGHT_OFFSET - 2));
-        timeScale.setVisibleLogicalRange({ from: last + RIGHT_OFFSET - span, to: last + RIGHT_OFFSET });
+        if (mode === 'backtest') {
+          // In Backtest the last visible bar is the replay cut. Center the
+          // view on it so switching timeframes shows the same moment.
+          const leftPad = Math.round(span * 0.62);
+          timeScale.setVisibleLogicalRange({ from: last - leftPad, to: last + (span - leftPad) });
+        } else {
+          timeScale.setVisibleLogicalRange({ from: last + RIGHT_OFFSET - span, to: last + RIGHT_OFFSET });
+        }
         chart.priceScale('right').applyOptions({ autoScale: true });
       } else if (candles.length !== prevLen) {
         const wasAnchored = prevLen <= 1 || prevRange.to >= prevLast - 1.5;
